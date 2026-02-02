@@ -1,0 +1,197 @@
+# game.py
+import math
+import random
+import sys
+import pygame
+
+pygame.init()
+pygame.mixer.init()
+
+# ------------------ CONFIG ------------------
+WIDTH, HEIGHT = 800, 600
+FPS = 60
+
+PLAYER_SIZE = 30
+PLAYER_SPEED = 5
+
+BULLET_RADIUS = 6
+BULLET_SPEED = 9
+SHOTS_PER_SEC = 5
+SHOT_COOLDOWN = 1 / SHOTS_PER_SEC
+
+BAT_SIZE = 28
+BAT_SPEED = 1.6
+BAT_SPAWN_INTERVAL = 1.2
+
+STAR_COUNT = 120
+
+COLOR_BG = (0, 0, 0)
+COLOR_STAR = (255, 255, 255)
+COLOR_PLAYER = (220, 30, 30)
+COLOR_BAT = (20, 30, 120)
+COLOR_BULLET = (200, 200, 200)
+
+# ------------------ AUDIO ------------------
+SND_SHOOT = pygame.mixer.Sound("shoot.wav")
+SND_GAME_OVER = pygame.mixer.Sound("game_over.wav")
+SND_SHOOT.set_volume(0.4)
+SND_GAME_OVER.set_volume(0.6)
+
+# ------------------ INIT ------------------
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Square vs Space Bats")
+clock = pygame.time.Clock()
+font = pygame.font.SysFont(None, 28)
+
+# ------------------ HELPERS ------------------
+def clamp(v, lo, hi):
+    return max(lo, min(v, hi))
+
+# ------------------ ENTITIES ------------------
+class Player:
+    def __init__(self):
+        self.rect = pygame.Rect(WIDTH // 2, HEIGHT - 80, PLAYER_SIZE, PLAYER_SIZE)
+        self.last_shot = 0.0
+
+    def update(self, keys):
+        dx = dy = 0
+        if keys[pygame.K_a] or keys[pygame.K_LEFT]:
+            dx -= PLAYER_SPEED
+        if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
+            dx += PLAYER_SPEED
+        if keys[pygame.K_w] or keys[pygame.K_UP]:
+            dy -= PLAYER_SPEED
+        if keys[pygame.K_s] or keys[pygame.K_DOWN]:
+            dy += PLAYER_SPEED
+
+        self.rect.x = clamp(self.rect.x + dx, 0, WIDTH - PLAYER_SIZE)
+        self.rect.y = clamp(self.rect.y + dy, 0, HEIGHT - PLAYER_SIZE)
+
+    def can_shoot(self, now):
+        return now - self.last_shot >= SHOT_COOLDOWN
+
+    def shoot(self, now):
+        self.last_shot = now
+        SND_SHOOT.play()
+        return Bullet(self.rect.centerx, self.rect.top)
+
+    def draw(self):
+        pygame.draw.rect(screen, COLOR_PLAYER, self.rect)
+
+
+class Bullet:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+        self.alive = True
+
+    def update(self):
+        self.y -= BULLET_SPEED
+        if self.y < -20:
+            self.alive = False
+
+    def draw(self):
+        pygame.draw.circle(screen, COLOR_BULLET, (int(self.x), int(self.y)), BULLET_RADIUS)
+
+
+class Bat:
+    def __init__(self):
+        self.x = random.randint(40, WIDTH - 40)
+        self.y = -40
+        self.phase = random.uniform(0, math.pi * 2)
+        self.alive = True
+
+    def update(self, player):
+        dx = player.rect.centerx - self.x
+        dy = player.rect.centery - self.y
+        dist = max(1, math.hypot(dx, dy))
+        self.x += (dx / dist) * BAT_SPEED
+        self.y += (dy / dist) * BAT_SPEED
+        self.phase += 0.2
+
+    def rect(self):
+        return pygame.Rect(
+            self.x - BAT_SIZE // 2,
+            self.y - BAT_SIZE // 2,
+            BAT_SIZE,
+            BAT_SIZE
+        )
+
+    def draw(self):
+        wing = math.sin(self.phase) * 8
+        body = self.rect()
+        pygame.draw.ellipse(screen, COLOR_BAT, body)
+        pygame.draw.line(screen, COLOR_BAT, (self.x - BAT_SIZE, self.y),
+                         (self.x - BAT_SIZE - wing, self.y - 10), 3)
+        pygame.draw.line(screen, COLOR_BAT, (self.x + BAT_SIZE, self.y),
+                         (self.x + BAT_SIZE + wing, self.y - 10), 3)
+
+# ------------------ GAME STATE ------------------
+player = Player()
+bullets = []
+bats = []
+stars = [(random.randint(0, WIDTH), random.randint(0, HEIGHT)) for _ in range(STAR_COUNT)]
+
+spawn_timer = 0.0
+start_time = pygame.time.get_ticks()
+score = 0
+last_score_tick = 0
+
+# ------------------ LOOP ------------------
+while True:
+    dt = clock.tick(FPS) / 1000
+    now = pygame.time.get_ticks() / 1000
+
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            pygame.quit()
+            sys.exit()
+
+    keys = pygame.key.get_pressed()
+    player.update(keys)
+
+    if keys[pygame.K_SPACE] and player.can_shoot(now):
+        bullets.append(player.shoot(now))
+
+    spawn_timer += dt
+    if spawn_timer >= BAT_SPAWN_INTERVAL:
+        spawn_timer = 0
+        bats.append(Bat())
+
+    for b in bullets:
+        b.update()
+    bullets = [b for b in bullets if b.alive]
+
+    for bat in bats:
+        bat.update(player)
+
+        if bat.rect().colliderect(player.rect):
+            SND_GAME_OVER.play()
+            pygame.time.delay(1200)
+            pygame.quit()
+            sys.exit()
+
+        for bullet in bullets:
+            if bat.rect().collidepoint(bullet.x, bullet.y):
+                bat.alive = False
+                bullet.alive = False
+
+    bats = [e for e in bats if e.alive]
+
+    elapsed = (pygame.time.get_ticks() - start_time) // 10000
+    if elapsed > last_score_tick:
+        score += 5
+        last_score_tick = elapsed
+
+    screen.fill(COLOR_BG)
+    for s in stars:
+        screen.set_at(s, COLOR_STAR)
+
+    player.draw()
+    for b in bullets:
+        b.draw()
+    for bat in bats:
+        bat.draw()
+
+    screen.blit(font.render(f"Score: {score}", True, (255, 255, 255)), (10, 10))
+    pygame.display.flip()
